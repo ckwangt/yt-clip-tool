@@ -5,21 +5,24 @@ import tempfile
 import uuid
 from functools import wraps
 
-from flask import Flask, render_template, request, send_from_directory, url_for, Response
+from flask import Flask, jsonify, render_template, request, send_from_directory, url_for, Response
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from werkzeug.middleware.proxy_fix import ProxyFix
 
-from core import process_clip, ExtractError
+from core import process_clip, capture_single_frame, ExtractError
 from i18n import get_translations, normalize_lang, DEFAULT_LANG
 import db
 
 app = Flask(__name__)
+# Production sits behind one Nginx proxy: take the client IP from the
+# X-Forwarded-For header it sets. Only safe while the app port is not public.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
 
 # Rate limiting: prevents a single source from hammering the service and
 # draining bandwidth/CPU.
-# If running behind an nginx reverse proxy in production, set up
-# X-Forwarded-For so the real client IP is detected — see the Nginx config
-# example in the README (add proxy_set_header X-Real-IP $remote_addr;)
+# Behind Nginx the client IP comes from X-Forwarded-For (see ProxyFix above
+# and the Nginx config example in the README).
 limiter = Limiter(
     key_func=get_remote_address,
     app=app,
@@ -161,10 +164,45 @@ def process():
     )
 
 
+@app.route("/stitch", methods=["GET"])
+def stitch():
+    lang = normalize_lang(request.args.get("lang", DEFAULT_LANG))
+    return render_template("stitch.html", t=get_translations(lang), lang=lang)
+
+
+@app.route("/api/frame", methods=["POST"])
+@limiter.limit("60 per hour")  # One ffmpeg capture per call; a stitched image needs several
+def api_frame():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="Invalid request"), 400
+    youtube_url = str(data.get("youtube_url", "")).strip()
+    try:
+        at_second = float(data.get("time"))
+        result = capture_single_frame(youtube_url, at_second, OUTPUT_DIR)
+    except (TypeError, ValueError):
+        return jsonify(error="Invalid timestamp"), 400
+    except ExtractError as e:
+        return jsonify(error=str(e)), 400
+    except Exception:
+        app.logger.exception("Frame capture failed")
+        return jsonify(error="Frame capture failed"), 500
+
+    try:
+        db.log_generate(result["title"], youtube_url, f"{at_second:g}", f"{at_second:g}", success=True)
+    except Exception:
+        pass  # never let analytics logging break the actual feature
+
+    filename = os.path.basename(result["frame_path"])
+    return jsonify(title=result["title"], frame_url=url_for("serve_output", filename=filename))
+
+
 @app.errorhandler(429)
 def ratelimit_handler(e):
     lang = normalize_lang(request.values.get("lang", DEFAULT_LANG))
     t = get_translations(lang)
+    if request.path.startswith("/api/"):
+        return jsonify(error=t["stitch_error_rate_limit"]), 429
     return render_template(
         "index.html",
         t=t,
@@ -174,6 +212,7 @@ def ratelimit_handler(e):
 
 
 @app.route("/outputs/<path:filename>")
+@limiter.limit("600 per hour")  # Static files; the default 60/hour is too low once a page loads many frames
 def serve_output(filename):
     download_name = request.args.get("dl")
     if download_name:

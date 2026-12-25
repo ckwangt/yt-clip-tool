@@ -2,7 +2,7 @@ services:
   yt-clip-tool:
     build: .
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"  # reachable only through Nginx on the host
     volumes:
       - ./outputs:/app/outputs
       - ./data:/app/data

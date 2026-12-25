@@ -4,6 +4,10 @@ Paste a YouTube URL, specify a start/end time, and get:
 1. A screenshot from the start second
 2. All subtitle lines within that time range, merged into one block of text
 
+## Stitching multiple screenshots (`/stitch`)
+
+Preview a video, add several timestamps, choose which vertical band of each frame to keep, and download the frames as one image. Frames are captured one per request (`POST /api/frame`, limited to 60 per hour, up to 12 per image); cropping and stitching happen in the browser.
+
 ## How it works
 
 - Uses `yt-dlp` to resolve the video's direct streaming URL (without downloading the whole video) and its subtitle track (vtt).
@@ -18,9 +22,9 @@ Paste a YouTube URL, specify a start/end time, and get:
 docker compose up -d --build
 ```
 
-Once it's running, open `http://your-server-ip:5000` in a browser.
+Once it's running, open `http://localhost:5000` on that machine. The port is bound to `127.0.0.1`, so put Nginx in front (step 5) to reach it from outside.
 
-To change the default port from 5000, edit the `ports` setting in `docker-compose.yml`, e.g. change it to `"8080:5000"`.
+To change the default port from 5000, edit the `ports` setting in `docker-compose.yml`, e.g. change it to `"127.0.0.1:8080:5000"`.
 
 ---
 
@@ -83,7 +87,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:5000;
         proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
 ```
@@ -102,7 +106,7 @@ Then get a free TLS certificate with `certbot --nginx`.
 6. **Security (built in)**: Since this service fetches external content based on user-supplied URLs, it includes:
    - **Domain allowlist**: Only accepts `youtube.com` / `youtu.be` (including subdomains like `m.youtube.com`), blocking any attempt to use the service as an open proxy against other sites.
    - **Rate limiting**: 60 general requests/hour overall; `/process` (which actually runs yt-dlp + ffmpeg and is more resource-intensive) is further limited to 10 requests/hour. Adjust the numbers in the `limiter` config in `app.py`. If you scale to multiple machines/workers and want a shared rate-limit quota, switch `storage_uri="memory://"` to `storage_uri="redis://your-redis-host:6379"` (requires deploying Redis separately).
-   - If running behind an Nginx reverse proxy, add `proxy_set_header X-Real-IP $remote_addr;` to your Nginx config, otherwise rate limiting will treat every visitor as the same IP.
+   - If running behind an Nginx reverse proxy, add `proxy_set_header X-Forwarded-For $remote_addr;` to your Nginx config, otherwise rate limiting will treat every visitor as the same IP. The app trusts this header from one proxy, so keep port 5000 off the public internet (`docker-compose.yml` binds it to `127.0.0.1`).
 
 ---
 
@@ -113,7 +117,8 @@ yt-clip-tool/
 ├── app.py              # Flask routes
 ├── core.py             # Core logic: video/subtitle resolution, screenshot capture
 ├── templates/
-│   └── index.html      # Frontend page
+│   ├── index.html      # Single clip + subtitles page
+│   └── stitch.html     # Multi-screenshot stitching page
 ├── outputs/             # Generated screenshots (created automatically at runtime)
 ├── requirements.txt
 ├── Dockerfile

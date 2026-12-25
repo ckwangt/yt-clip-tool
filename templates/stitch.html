@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ t.stitch_title }}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", Arial, sans-serif;
+         background: #f7f7f8; color: #1a1a1a; margin: 0; padding: 24px 16px 80px; }
+  .container { max-width: 760px; margin: 0 auto; }
+  .nav { display: flex; justify-content: space-between; font-size: 13px; }
+  .nav a { color: #6b6b6b; text-decoration: none; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .note { color: #6b6b6b; font-size: 14px; }
+  .card { background: #fff; border: 1px solid #e0e0e0; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text] { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 15px; }
+  button { background: #cc0000; color: #fff; border: 0; padding: 10px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #333; padding: 6px 10px; font-size: 13px; }
+  button:disabled { opacity: .45; cursor: default; }
+  #player-wrap { aspect-ratio: 16 / 9; margin: 12px 0; background: #000; }
+  #player-wrap iframe { width: 100%; height: 100%; }
+  .error { color: #a30000; font-size: 14px; min-height: 18px; margin-top: 8px; }
+  .item { border-top: 1px solid #eee; padding: 12px 0; }
+  .item { display: flex; gap: 14px; align-items: flex-start; }
+  .controls { flex: 1; min-width: 0; }
+  .thumb { position: relative; flex: 0 0 200px; aspect-ratio: 16 / 9; padding: 0; border: 0;
+           border-radius: 0; background: #eee; cursor: zoom-in; }
+  .thumb:disabled { opacity: 1; cursor: default; }
+  @media (max-width: 560px) { .thumb { flex-basis: 110px; } }
+  dialog { padding: 0; border: 0; max-width: 95vw; background: #000; }
+  dialog::backdrop { background: rgba(0,0,0,.75); }
+  dialog img { display: block; max-width: 95vw; max-height: 90vh; cursor: zoom-out; }
+  .thumb img { width: 100%; height: 100%; display: block; }
+  .shade { position: absolute; left: 0; right: 0; background: rgba(0,0,0,.65); pointer-events: none; }
+  .slider { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+  .slider input { flex: 1; }
+  .slider span { width: 40px; text-align: right; }
+  canvas { width: 100%; display: block; margin-bottom: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="nav">
+    <a href="/?lang={{ lang }}">{{ t.stitch_back }}</a>
+    <span><a href="/stitch?lang=en">EN</a> | <a href="/stitch?lang=zh">中文</a></span>
+  </div>
+  <h1>{{ t.stitch_title }}</h1>
+  <p class="note">{{ t.stitch_note }}</p>
+
+  <div class="card">
+    <form id="load-form" class="row">
+      <input type="text" id="url" placeholder="{{ t.placeholder_url }}" aria-label="{{ t.label_url }}">
+      <button type="submit">{{ t.stitch_load }}</button>
+    </form>
+    <div id="player-wrap" hidden><div id="player"></div></div>
+    <form id="time-form" class="row">
+      <input type="text" id="manual" placeholder="{{ t.stitch_time_placeholder }}">
+      <button type="submit" class="secondary" id="seek" disabled>{{ t.stitch_seek }}</button>
+      <button type="button" id="add-current" disabled>{{ t.stitch_add_current }}</button>
+    </form>
+    <div class="error" id="error" role="alert"></div>
+  </div>
+
+  <div class="card" id="list-card" hidden>
+    <strong>{{ t.stitch_frames }}</strong>
+    <div id="list"></div>
+    <button id="capture" hidden>{{ t.stitch_retry_button }}</button>
+  </div>
+
+  <div class="card" id="result-card" hidden>
+    <p><strong>{{ t.stitch_preview }}</strong></p>
+    <label class="slider">{{ t.stitch_gap }}<input type="range" id="gap" min="0" max="20" value="0"><span id="gap-val">0px</span></label>
+    <canvas id="canvas"></canvas>
+    <button id="download">{{ t.stitch_download }}</button>
+  </div>
+</div>
+
+<dialog id="zoom"><img id="zoom-img" alt="{{ t.alt_screenshot }}"></dialog>
+
+<script>
+const T = {{ t | tojson }};
+const MAX_FRAMES = 12;
+const WATERMARK = "@ckwangt · yt-clip-tool";
+const $ = (id) => document.getElementById(id);
+let frames = [];      // {time, img, top, bottom}; top/bottom are percentages of frame height
+let pauseAfterSeek = false, wasMuted = false;
+let videoUrl = "", videoId = "", player = null, playerReady = false, capturing = false;
+
+function parseVideoId(raw) {
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw);
+    const host = u.hostname.replace(/^(www|m|music)\./, "");
+    let id = null;
+    if (host === "youtu.be") id = u.pathname.slice(1).split("/")[0];
+    else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+      id = u.searchParams.get("v") || (u.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/) || [])[1];
+    }
+    return /^[\w-]{11}$/.test(id || "") ? id : null;
+  } catch { return null; }
+}
+
+function parseTime(raw) {
+  const parts = raw.trim().split(":");
+  if (parts.length > 3 || !parts.every((p) => /^\d+(\.\d+)?$/.test(p))) return null;
+  return parts.reduce((total, p) => total * 60 + Number(p), 0);
+}
+
+function formatTime(sec) {
+  const tenths = Math.round(sec * 10);
+  const m = Math.floor(tenths / 600);
+  return m + ":" + ((tenths % 600) / 10).toFixed(1).padStart(4, "0");
+}
+
+function showError(msg) { $("error").textContent = msg || ""; }
+
+function createPlayer() {
+  if (!videoId || !window.YT || !window.YT.Player) return;
+  if (player) { player.cueVideoById(videoId); return; }
+  player = new YT.Player("player", {
+    videoId,
+    events: {
+      onReady: () => { playerReady = true; $("seek").disabled = false; $("add-current").disabled = false; },
+      onStateChange: onPlayerState,
+      onApiChange: hideCaptions,
+    },
+  });
+}
+window.onYouTubeIframeAPIReady = createPlayer;
+
+// Captions are a player overlay and never appear in captured frames, so hide
+// them to keep the preview matching the screenshot.
+function hideCaptions() {
+  if (player && player.unloadModule) player.unloadModule("captions");
+}
+
+function onPlayerState(e) {
+  if (e.data !== YT.PlayerState.PLAYING) return;
+  hideCaptions();
+  if (!pauseAfterSeek) return;
+  pauseAfterSeek = false;
+  player.pauseVideo();
+  if (!wasMuted) player.unMute();
+}
+
+function seekPreview(time) {
+  const state = player.getPlayerState();
+  if (state === YT.PlayerState.PLAYING || state === YT.PlayerState.PAUSED) {
+    pauseAfterSeek = false;
+    player.seekTo(time, true);
+    player.pauseVideo();
+    return;
+  }
+  // A video that has not started stays black if paused right away, so play it
+  // muted and pause once the first frame is on screen.
+  if (!pauseAfterSeek) wasMuted = player.isMuted();
+  pauseAfterSeek = true;
+  player.mute();
+  player.seekTo(time, true);
+  player.playVideo();
+}
+
+$("load-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const raw = $("url").value.trim();
+  const id = parseVideoId(raw);
+  if (!id) return showError(T.stitch_bad_url);
+  showError("");
+  if (id !== videoId) { frames = []; render(); }
+  videoId = id;
+  videoUrl = "https://www.youtube.com/watch?v=" + id;
+  $("player-wrap").hidden = false;
+  createPlayer();
+});
+
+function addTime(time) {
+  if (!videoId) return showError(T.stitch_bad_url);
+  if (frames.length >= MAX_FRAMES) return showError(T.stitch_limit);
+  showError("");
+  // The first frame is kept whole; later ones default to the subtitle band.
+  frames.push({ time, img: null, top: frames.length ? 80 : 0, bottom: 100 });
+  render();
+  captureAll();
+}
+
+$("add-current").addEventListener("click", () => {
+  if (playerReady) { player.pauseVideo(); addTime(player.getCurrentTime()); }
+});
+$("time-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!playerReady) return;
+  const time = parseTime($("manual").value);
+  if (time === null) return showError(T.stitch_bad_time);
+  showError("");
+  seekPreview(time);
+});
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function button(label, onclick, disabled = false) {
+  return el("button", { type: "button", className: "secondary", textContent: label, onclick, disabled });
+}
+
+function move(i, step) {
+  [frames[i], frames[i + step]] = [frames[i + step], frames[i]];
+  render();
+}
+
+function itemNode(frame, i) {
+  const controls = el("div", { className: "controls" });
+  const thumb = el("button", { type: "button", className: "thumb", disabled: !frame.img });
+  const node = el("div", { className: "item" }, controls, thumb);
+  controls.append(el("div", { className: "row" },
+    el("strong", { textContent: `#${i + 1}  ${formatTime(frame.time)}` }),
+    button(T.stitch_up, () => move(i, -1), i === 0),
+    button(T.stitch_down, () => move(i, 1), i === frames.length - 1),
+    button(T.stitch_remove, () => { frames.splice(i, 1); render(); })));
+
+  if (!frame.img) {
+    controls.append(el("div", { className: "note", textContent: frame.failed ? T.stitch_failed : T.stitch_capturing + "…" }));
+    return node;
+  }
+
+  const above = el("div", { className: "shade" });
+  const below = el("div", { className: "shade" });
+  const update = () => {
+    above.style.top = "0"; above.style.height = frame.top + "%";
+    below.style.bottom = "0"; below.style.height = (100 - frame.bottom) + "%";
+  };
+  update();
+  thumb.append(el("img", { src: frame.img.src, alt: T.alt_screenshot }), above, below);
+  thumb.onclick = () => { $("zoom-img").src = frame.img.src; $("zoom").showModal(); };
+
+  const inputs = {};
+  const values = {};
+  for (const key of ["top", "bottom"]) {
+    inputs[key] = el("input", { type: "range", min: 0, max: 100, value: frame[key] });
+    values[key] = el("span", { textContent: frame[key] + "%" });
+    inputs[key].oninput = () => {
+      const v = Number(inputs[key].value);
+      // Keep at least 5% of the frame visible.
+      frame[key] = key === "top" ? Math.min(v, frame.bottom - 5) : Math.max(v, frame.top + 5);
+      inputs[key].value = frame[key];
+      values[key].textContent = frame[key] + "%";
+      update();
+      drawResult();
+    };
+    controls.append(el("label", { className: "slider" }, T["stitch_" + key], inputs[key], values[key]));
+  }
+  controls.append(button(T.stitch_apply, () => {
+    frames.slice(1).forEach((f) => { f.top = frame.top; f.bottom = frame.bottom; });
+    render();
+  }, frames.length < 2));
+  return node;
+}
+
+function render() {
+  $("list-card").hidden = frames.length === 0;
+  $("list").replaceChildren(...frames.map(itemNode));
+  $("capture").hidden = !frames.some((f) => f.failed);
+  drawResult();
+}
+
+function drawResult() {
+  const ready = frames.filter((f) => f.img);
+  $("result-card").hidden = ready.length === 0;
+  if (!ready.length) return;
+  const gap = Number($("gap").value);
+  const width = ready[0].img.naturalWidth;
+  const slices = ready.map((f) => {
+    const { naturalWidth: w, naturalHeight: h } = f.img;
+    const sy = Math.round((h * f.top) / 100);
+    const sh = Math.round((h * f.bottom) / 100) - sy;
+    return { img: f.img, w, sy, sh, dh: Math.round((sh * width) / w) };
+  });
+  const canvas = $("canvas");
+  canvas.width = width;
+  canvas.height = slices.reduce((sum, s) => sum + s.dh, 0) + gap * (slices.length - 1);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let y = 0;
+  for (const s of slices) {
+    ctx.drawImage(s.img, 0, s.sy, s.w, s.sh, 0, y, width, s.dh);
+    y += s.dh + gap;
+  }
+  // On the lowest seam, so cropping it away cuts into the subtitles. A single
+  // frame has no seam, so the mark sits just inside its bottom edge.
+  const seam = slices.length > 1 ? canvas.height - slices[slices.length - 1].dh - gap / 2 : null;
+  drawWatermark(ctx, width, canvas.height, seam, gap);
+}
+
+function drawWatermark(ctx, width, height, seam, gap) {
+  const size = Math.max(12, Math.round(width * 0.022));
+  ctx.save();
+  ctx.font = `600 ${size}px sans-serif`;
+  ctx.textAlign = "center";
+  const pad = Math.round(size * 0.3);
+  // With a gap, the text sits entirely on the strip above it: white text would vanish on the white gap.
+  let y = height - pad, baseline = "bottom";  // single image: bottom edge
+  if (seam !== null && gap > 0) y = seam - gap / 2 - pad;
+  else if (seam !== null) { y = seam; baseline = "middle"; }
+  ctx.textBaseline = baseline;
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = "#fff";
+  ctx.fillText(WATERMARK, width / 2, y);
+  ctx.restore();
+}
+
+$("zoom").addEventListener("click", () => $("zoom").close());
+
+$("gap").addEventListener("input", () => { $("gap-val").textContent = $("gap").value + "px"; drawResult(); });
+
+async function fetchFrame(time) {
+  const res = await fetch("/api/frame?lang={{ lang }}", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ youtube_url: videoUrl, time }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
+  const img = new Image();
+  img.src = data.frame_url;
+  await img.decode();
+  return img;
+}
+
+// Captures pending frames one at a time (the production VM is too small for
+// parallel ffmpeg runs). Frames added while this runs are picked up by the loop.
+async function captureAll() {
+  if (capturing) return;
+  capturing = true;
+  let frame;
+  while ((frame = frames.find((f) => !f.img && !f.failed))) {
+    try {
+      frame.img = await fetchFrame(frame.time);
+    } catch (err) {
+      frame.failed = true;
+      showError(T.stitch_retry + " " + err.message);
+    }
+    render();
+  }
+  capturing = false;
+}
+
+$("capture").addEventListener("click", () => {
+  showError("");
+  frames.forEach((f) => { f.failed = false; });
+  render();
+  captureAll();
+});
+
+$("download").addEventListener("click", () => {
+  $("canvas").toBlob((blob) => {
+    const a = el("a", { href: URL.createObjectURL(blob), download: `stitch_${videoId}.jpg` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, "image/jpeg", 0.92);
+});
+</script>
+<script src="https://www.youtube.com/iframe_api"></script>
+</body>
+</html>

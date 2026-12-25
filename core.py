@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import uuid
 from urllib.parse import urlparse
 
@@ -139,6 +140,8 @@ def get_video_info(youtube_url: str) -> dict:
         "title": info.get("title", ""),
         "duration": info.get("duration", 0),
         "direct_url": direct_url,
+        # The stream server may refuse requests that don't look like the client that resolved the URL
+        "http_headers": info.get("http_headers") or {},
         "subtitle_url": sub_url,
         "subtitle_lang": sub_lang,
         "subtitle_is_auto": is_auto,
@@ -304,7 +307,7 @@ def _extract_ffmpeg_error(stderr: str, input_url: str, max_len: int = 800) -> st
     return summary[:max_len]
 
 
-def capture_frame(direct_video_url: str, at_second: float, out_dir: str) -> str:
+def capture_frame(direct_video_url: str, at_second: float, out_dir: str, http_headers: dict = None) -> str:
     """Uses ffmpeg to seek the direct video URL and capture a single frame as a jpg, returning the file path"""
     out_path = os.path.join(out_dir, f"frame_{uuid.uuid4().hex}.jpg")
 
@@ -312,6 +315,7 @@ def capture_frame(direct_video_url: str, at_second: float, out_dir: str) -> str:
     cmd = [
         "ffmpeg",
         "-y",
+        *(["-headers", "".join(f"{k}: {v}\r\n" for k, v in http_headers.items())] if http_headers else []),
         "-ss", str(max(at_second, 0)),
         "-i", direct_video_url,
         "-frames:v", "1",
@@ -339,7 +343,7 @@ def process_clip(youtube_url: str, start_sec: float, end_sec: float, out_dir: st
             f"End time ({end_sec}) exceeds the video's duration ({info['duration']}s)"
         )
 
-    frame_path = capture_frame(info["direct_url"], start_sec, out_dir)
+    frame_path = capture_frame(info["direct_url"], start_sec, out_dir, info.get("http_headers"))
 
     subtitle_text = ""
     if info["subtitle_url"]:
@@ -357,3 +361,47 @@ def process_clip(youtube_url: str, start_sec: float, end_sec: float, out_dir: st
         "subtitle_lang": info["subtitle_lang"],
         "subtitle_is_auto": info["subtitle_is_auto"],
     }
+
+
+# Resolving a video with yt-dlp is slow and repeated requests raise the odds of
+# being throttled, so keep results briefly. Stream URLs expire after a few hours,
+# hence the short TTL. The cache is per process (each gunicorn worker has its own).
+_INFO_CACHE = {}
+_INFO_TTL_SEC = 600
+_INFO_CACHE_MAX = 32
+
+
+def get_video_info_cached(youtube_url: str) -> dict:
+    now = time.monotonic()
+    hit = _INFO_CACHE.get(youtube_url)
+    if hit and now - hit[0] < _INFO_TTL_SEC:
+        return hit[1]
+    info = get_video_info(youtube_url)
+    if len(_INFO_CACHE) >= _INFO_CACHE_MAX:
+        _INFO_CACHE.pop(min(_INFO_CACHE, key=lambda k: _INFO_CACHE[k][0]))
+    _INFO_CACHE[youtube_url] = (now, info)
+    return info
+
+
+def capture_single_frame(youtube_url: str, at_second: float, out_dir: str) -> dict:
+    """Captures one frame at at_second. Used by the multi-screenshot stitch page."""
+    if not 0 <= at_second < float("inf"):
+        raise ExtractError("Timestamp must be zero or greater")
+
+    youtube_url = validate_youtube_url(youtube_url)
+    info = get_video_info_cached(youtube_url)
+
+    if info["duration"] and at_second >= info["duration"]:
+        raise ExtractError(
+            f"Timestamp ({at_second:g}) exceeds the video's duration ({info['duration']}s)"
+        )
+
+    try:
+        frame_path = capture_frame(info["direct_url"], at_second, out_dir, info.get("http_headers"))
+    except ExtractError:
+        # A cached stream URL can stop working (403), so resolve the video again and retry once
+        _INFO_CACHE.pop(youtube_url, None)
+        info = get_video_info_cached(youtube_url)
+        frame_path = capture_frame(info["direct_url"], at_second, out_dir, info.get("http_headers"))
+
+    return {"title": info["title"], "frame_path": frame_path}
