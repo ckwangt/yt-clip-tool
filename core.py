@@ -307,8 +307,46 @@ def _extract_ffmpeg_error(stderr: str, input_url: str, max_len: int = 800) -> st
     return summary[:max_len]
 
 
+# Screenshots are only needed while the page is in use, so old ones are deleted
+# to keep the disk from filling up.
+OUTPUT_MAX_AGE_SEC = 24 * 60 * 60
+_CLEANUP_INTERVAL_SEC = 60 * 60
+_last_cleanup = None
+
+
+def cleanup_old_frames(out_dir: str, max_age_sec: float = OUTPUT_MAX_AGE_SEC) -> int:
+    """Deletes frame_*.jpg files older than max_age_sec and returns how many were removed"""
+    cutoff = time.time() - max_age_sec
+    removed = 0
+    with os.scandir(out_dir) as entries:
+        for entry in entries:
+            if not (entry.name.startswith("frame_") and entry.name.endswith(".jpg")):
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    os.remove(entry.path)
+                    removed += 1
+            except OSError:
+                pass  # another worker may have removed it already
+    return removed
+
+
+def _cleanup_if_due(out_dir: str) -> None:
+    """Runs the cleanup at most once per interval (per process)"""
+    global _last_cleanup
+    now = time.monotonic()
+    if _last_cleanup is not None and now - _last_cleanup < _CLEANUP_INTERVAL_SEC:
+        return
+    _last_cleanup = now
+    try:
+        cleanup_old_frames(out_dir)
+    except OSError:
+        pass  # never let cleanup break a capture
+
+
 def capture_frame(direct_video_url: str, at_second: float, out_dir: str, http_headers: dict = None) -> str:
     """Uses ffmpeg to seek the direct video URL and capture a single frame as a jpg, returning the file path"""
+    _cleanup_if_due(out_dir)
     out_path = os.path.join(out_dir, f"frame_{uuid.uuid4().hex}.jpg")
 
     # Placing -ss before -i enables input seeking, which is faster for remote streams

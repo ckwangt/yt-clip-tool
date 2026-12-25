@@ -74,3 +74,20 @@ def test_rate_limit_key_uses_forwarded_client_ip():
     finally:
         app.before_request_funcs[None].pop()
     assert seen == ["203.0.113.7"]
+
+
+def test_cleanup_removes_only_old_frames(tmp_path):
+    import os
+    import time
+
+    old = tmp_path / "frame_old.jpg"
+    new = tmp_path / "frame_new.jpg"
+    other = tmp_path / "keep.txt"
+    for path in (old, new, other):
+        path.write_bytes(b"x")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(old, (two_days_ago, two_days_ago))
+    os.utime(other, (two_days_ago, two_days_ago))
+
+    assert core.cleanup_old_frames(str(tmp_path)) == 1
+    assert not old.exists() and new.exists() and other.exists()

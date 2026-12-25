@@ -99,11 +99,12 @@ Then get a free TLS certificate with `certbot --nginx`.
 ## Important notes & limitations
 
 1. **yt-dlp needs to stay up to date**: YouTube frequently changes its page structure. If video resolution suddenly starts failing, run `pip install -U yt-dlp` (or rebuild the Docker image).
-2. **Not every video has subtitles**: If a video has no subtitle track at all (manual or auto-generated), the field will show "no subtitles available for this video."
-3. **Members-only / private / age-restricted videos may fail**: These require login cookies for yt-dlp to resolve, which isn't supported out of the box. If you need this, add a `cookiefile` parameter to the `ydl_opts` in `core.py`.
-4. **Language priority**: Subtitles are currently picked in the order `zh-Hant → zh-TW → zh-Hans → zh-CN → zh → en`. Adjust `LANG_PRIORITY` in `core.py` as needed.
-5. **Terms of use**: Be mindful that YouTube's Terms of Service place restrictions on downloading/extracting content. This project is intended for personal research, learning, and preparing source material for transformative/fair-use purposes — not for bulk reproduction and public redistribution of copyrighted content.
-6. **Security (built in)**: Since this service fetches external content based on user-supplied URLs, it includes:
+2. **Screenshots are temporary**: files in `outputs/` older than 24 hours are deleted when a new capture runs (checked at most once an hour). Change `OUTPUT_MAX_AGE_SEC` in `core.py` to keep them longer.
+3. **Not every video has subtitles**: If a video has no subtitle track at all (manual or auto-generated), the field will show "no subtitles available for this video."
+4. **Members-only / private / age-restricted videos may fail**: These require login cookies for yt-dlp to resolve, which isn't supported out of the box. If you need this, add a `cookiefile` parameter to the `ydl_opts` in `core.py`.
+5. **Language priority**: Subtitles are currently picked in the order `zh-Hant → zh-TW → zh-Hans → zh-CN → zh → en`. Adjust `LANG_PRIORITY` in `core.py` as needed.
+6. **Terms of use**: Be mindful that YouTube's Terms of Service place restrictions on downloading/extracting content. This project is intended for personal research, learning, and preparing source material for transformative/fair-use purposes — not for bulk reproduction and public redistribution of copyrighted content.
+7. **Security (built in)**: Since this service fetches external content based on user-supplied URLs, it includes:
    - **Domain allowlist**: Only accepts `youtube.com` / `youtu.be` (including subdomains like `m.youtube.com`), blocking any attempt to use the service as an open proxy against other sites.
    - **Rate limiting**: 60 general requests/hour overall; `/process` (which actually runs yt-dlp + ffmpeg and is more resource-intensive) is further limited to 10 requests/hour. Adjust the numbers in the `limiter` config in `app.py`. If you scale to multiple machines/workers and want a shared rate-limit quota, switch `storage_uri="memory://"` to `storage_uri="redis://your-redis-host:6379"` (requires deploying Redis separately).
    - If running behind an Nginx reverse proxy, add `proxy_set_header X-Forwarded-For $remote_addr;` to your Nginx config, otherwise rate limiting will treat every visitor as the same IP. The app trusts this header from one proxy, so keep port 5000 off the public internet (`docker-compose.yml` binds it to `127.0.0.1`).
