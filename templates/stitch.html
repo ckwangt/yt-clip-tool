@@ -290,26 +290,22 @@ function drawResult() {
     ctx.drawImage(s.img, 0, s.sy, s.w, s.sh, 0, y, width, s.dh);
     y += s.dh + gap;
   }
-  // On the lowest seam, so cropping it away cuts into the subtitles. A single
-  // frame has no seam, so the mark sits just inside its bottom edge.
-  const seam = slices.length > 1 ? canvas.height - slices[slices.length - 1].dh - gap / 2 : null;
-  drawWatermark(ctx, width, canvas.height, seam, gap);
+  drawWatermark(ctx, width, canvas.height);
 }
 
-function drawWatermark(ctx, width, height, seam, gap) {
-  const size = Math.max(12, Math.round(width * 0.022));
+// Bottom-right corner of the combined image; the shadow keeps it readable on light backgrounds.
+function drawWatermark(ctx, width, height) {
+  const size = Math.max(10, Math.round(width * 0.016));
+  const pad = Math.round(size * 0.5);
   ctx.save();
   ctx.font = `600 ${size}px sans-serif`;
-  ctx.textAlign = "center";
-  const pad = Math.round(size * 0.3);
-  // With a gap, the text sits entirely on the strip above it: white text would vanish on the white gap.
-  let y = height - pad, baseline = "bottom";  // single image: bottom edge
-  if (seam !== null && gap > 0) y = seam - gap / 2 - pad;
-  else if (seam !== null) { y = seam; baseline = "middle"; }
-  ctx.textBaseline = baseline;
-  ctx.globalAlpha = 0.18;
+  ctx.textAlign = "right";
+  ctx.textBaseline = "bottom";
+  ctx.globalAlpha = 0.5;
+  ctx.shadowColor = "rgba(0, 0, 0, 0.8)";
+  ctx.shadowBlur = Math.round(size * 0.25);
   ctx.fillStyle = "#fff";
-  ctx.fillText(WATERMARK, width / 2, y);
+  ctx.fillText(WATERMARK, width - pad, height - pad);
   ctx.restore();
 }
 
