@@ -76,6 +76,7 @@
     <canvas id="canvas"></canvas>
     <button id="download">{{ t.stitch_download }}</button>
   </div>
+  <p class="note">{{ t.privacy_note }}</p>
 </div>
 
 <dialog id="zoom"><img id="zoom-img" alt="{{ t.alt_screenshot }}"></dialog>
@@ -87,6 +88,7 @@ const WATERMARK = "@ckwangt · yt-clip-tool";
 const $ = (id) => document.getElementById(id);
 let frames = [];      // {time, img, top, bottom}; top/bottom are percentages of frame height
 let pauseAfterSeek = false, wasMuted = false;
+let sessionId = "";      // one per "Load video" click, for usage stats
 let videoUrl = "", videoId = "", player = null, playerReady = false, capturing = false;
 
 function parseVideoId(raw) {
@@ -173,7 +175,23 @@ $("load-form").addEventListener("submit", (e) => {
   videoUrl = "https://www.youtube.com/watch?v=" + id;
   $("player-wrap").hidden = false;
   createPlayer();
+  sessionId = newSessionId();
+  sendEvent("load");
 });
+
+// crypto.randomUUID needs HTTPS, so build the id from getRandomValues instead.
+function newSessionId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function sendEvent(type) {
+  fetch("/api/event?lang={{ lang }}", {
+    method: "POST",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type, session_id: sessionId, youtube_url: videoUrl }),
+  }).catch(() => {});  // stats only; never bother the user
+}
 
 function addTime(time) {
   if (!videoId) return showError(T.stitch_bad_url);
@@ -317,7 +335,7 @@ async function fetchFrame(time) {
   const res = await fetch("/api/frame?lang={{ lang }}", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ youtube_url: videoUrl, time }),
+    body: JSON.stringify({ youtube_url: videoUrl, time, session_id: sessionId }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "HTTP " + res.status);
@@ -353,6 +371,7 @@ $("capture").addEventListener("click", () => {
 });
 
 $("download").addEventListener("click", () => {
+  sendEvent("download");
   $("canvas").toBlob((blob) => {
     const a = el("a", { href: URL.createObjectURL(blob), download: `stitch_${videoId}.jpg` });
     a.click();

@@ -50,6 +50,11 @@
   td.url a { color: var(--accent); text-decoration: none; word-break: break-all; }
   td.url a:hover { text-decoration: underline; }
   .empty { color: var(--muted); font-size: 14px; padding: 12px 0; }
+  .table-wrap { overflow-x: auto; }
+  .session { border-top: 1px solid var(--border); padding: 12px 0; font-size: 13px; }
+  .session a { color: var(--accent); word-break: break-all; }
+  .session .meta { color: var(--muted); margin: 4px 0; }
+  .session ol { margin: 6px 0 0; padding-left: 22px; }
   .refresh-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
 </style>
 </head>
@@ -59,47 +64,56 @@
   <p class="subtitle-note">yt-clip-tool usage stats</p>
 
   <div class="stat-row">
+    {% for label, key in [("Page views", "visits"), ("Videos loaded", "loads"), ("Screenshots", "captures"), ("Downloads", "downloads")] %}
     <div class="stat-card">
-      <div class="label">Generate clicks</div>
-      <div class="value">{{ stats.generate_total }}</div>
-      <div class="sub">{{ stats.generate_success }} succeeded · {{ stats.generate_failed }} failed</div>
+      <div class="label">{{ label }}</div>
+      <div class="value">{{ stats.totals[key] }}</div>
+      {% if key == "visits" %}<div class="sub">EN {{ stats.totals.visits_en }} · 中文 {{ stats.totals.visits_zh }}</div>{% endif %}
+      {% if key == "captures" %}<div class="sub">{{ stats.totals.failed }} failed</div>{% endif %}
     </div>
-    <div class="stat-card">
-      <div class="label">Save image as... clicks</div>
-      <div class="value">{{ stats.save_as_total }}</div>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2>Daily (UTC, last {{ stats.daily|length }} active days)</h2>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Day</th><th>Visitors</th><th>Views</th><th>EN / 中文</th><th>Loads</th><th>Screenshots</th><th>Downloads</th></tr></thead>
+      <tbody>
+        {% for d in stats.daily %}
+        <tr><td>{{ d.day }}</td><td>{{ d.visitors }}</td><td>{{ d.visits }}</td><td>{{ d.visits_en }} / {{ d.visits_zh }}</td><td>{{ d.loads }}</td><td>{{ d.captures }}</td><td>{{ d.downloads }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
     </div>
   </div>
 
   <div class="card">
-    <h2>Videos generated (most recent {{ stats.videos|length }})</h2>
-    {% if stats.videos %}
-    <table>
-      <thead>
-        <tr>
-          <th>Video</th>
-          <th>Time range</th>
-          <th>Generated at (UTC)</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for title, url, start, end, created_at in stats.videos %}
-        <tr>
-          <td class="url">
-            {{ title or "(untitled)" }}<br>
-            <a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a>
-          </td>
-          <td>{{ start }} ~ {{ end }}</td>
-          <td>{{ created_at }}</td>
-        </tr>
+    <h2>Sessions (most recent {{ stats.sessions|length }})</h2>
+    {% for s in stats.sessions %}
+    <div class="session">
+      <strong>{{ s.title or "(no screenshot yet)" }}</strong><br>
+      {% if s.url %}<a href="{{ s.url }}" target="_blank" rel="noopener">{{ s.url }}</a>{% endif %}
+      <div class="meta"><time>{{ s.started_at }}</time> · {{ s.lang or "?" }} · {{ s.captures }} screenshots · {{ s.downloads }} downloads</div>
+      <ol>
+        {% for e in s.events %}
+        <li>
+          <time>{{ e.created_at }}</time> —
+          {% if e.event_type == "save_as" %}Download image
+          {% else %}Screenshot at {{ e.start_time }}{% if e.end_time != e.start_time %} ~ {{ e.end_time }}{% else %}s{% endif %}{% if not e.success %} (failed){% endif %}{% endif %}
+        </li>
         {% endfor %}
-      </tbody>
-    </table>
+      </ol>
+    </div>
     {% else %}
-    <div class="empty">No successful generates yet.</div>
-    {% endif %}
+    <div class="empty">Nothing yet.</div>
+    {% endfor %}
   </div>
 
-  <div class="refresh-note">Reload the page to refresh these numbers.</div>
+  <div class="refresh-note">Reload the page to refresh these numbers. Times are shown in your local time zone.</div>
 </div>
+<script>
+document.querySelectorAll("time").forEach((t) => { t.textContent = new Date(t.textContent).toLocaleString(); });
+</script>
 </body>
 </html>

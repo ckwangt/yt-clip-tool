@@ -111,6 +111,12 @@ Then get a free TLS certificate with `certbot --nginx`.
 
 ---
 
+## Usage statistics
+
+`/admin` (HTTP Basic Auth; set `ADMIN_PASSWORD`) shows daily visitors, page views by language, videos loaded, screenshots and downloads, grouped by video load. Data is kept in `data/analytics.db`. Raw IPs are not stored: visitors are counted by a hash with a salt that changes daily.
+
+---
+
 ## Project structure
 
 ```

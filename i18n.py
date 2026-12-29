@@ -6,6 +6,7 @@ Not a full i18n framework — just enough for this app's small set of strings.
 
 TRANSLATIONS = {
     "en": {
+        "privacy_note": "We record anonymous usage statistics, including which videos are loaded.",
         "stitch_failed": "Capture failed",
         "stitch_retry_button": "Retry failed screenshots",
         "stitch_seek": "Jump",
@@ -58,6 +59,7 @@ TRANSLATIONS = {
         "error_rate_limit": "Too many requests — please try again later (rate limit: 10 processing requests per hour)",
     },
     "zh": {
+        "privacy_note": "本網站會記錄匿名使用統計,包含載入的影片網址。",
         "stitch_failed": "擷取失敗",
         "stitch_retry_button": "重試失敗的截圖",
         "stitch_seek": "跳到",

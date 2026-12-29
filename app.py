@@ -10,7 +10,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from core import process_clip, capture_single_frame, ExtractError
+from core import process_clip, capture_single_frame, validate_youtube_url, ExtractError
 from i18n import get_translations, normalize_lang, DEFAULT_LANG
 import db
 
@@ -97,10 +97,26 @@ def parse_time_to_seconds(raw: str) -> float:
     raise ValueError(f"Could not parse time format: {raw}")
 
 
+_SESSION_ID_RE = re.compile(r"[0-9a-f-]{8,40}")
+
+
+def clean_session_id(raw):
+    """Returns the client-supplied session id, or None if it isn't well formed"""
+    return raw if isinstance(raw, str) and _SESSION_ID_RE.fullmatch(raw) else None
+
+
+def log_event(log, *args, **kwargs):
+    try:
+        log(*args, **kwargs)
+    except Exception:
+        app.logger.exception("Analytics logging failed")  # never break the actual feature
+
+
 @app.route("/", methods=["GET"])
 def index():
     lang = normalize_lang(request.args.get("lang", DEFAULT_LANG))
     t = get_translations(lang)
+    log_event(db.log_visit, lang, get_remote_address())
     return render_template("index.html", t=t, lang=lang)
 
 
@@ -117,6 +133,7 @@ def process():
     error = None
     result = None
     video_title = None
+    session_id = str(uuid.uuid4())  # groups this result with its download
 
     if not youtube_url or not start_raw or not end_raw:
         error = t["error_missing_fields"]
@@ -134,7 +151,10 @@ def process():
             result = {
                 "title": data["title"],
                 "frame_url": url_for("serve_output", filename=frame_filename),
-                "download_url": url_for("serve_output", filename=frame_filename, dl=download_filename),
+                "download_url": url_for(
+                    "serve_output", filename=frame_filename, dl=download_filename,
+                    sid=session_id, lang=lang,
+                ),
                 "download_filename": download_filename,
                 "subtitle_text": data["subtitle_text"],
                 "subtitle_lang": data["subtitle_lang"],
@@ -147,10 +167,8 @@ def process():
         except Exception as e:
             error = t["error_unexpected"].format(error=e)
 
-    try:
-        db.log_generate(video_title, youtube_url, start_raw, end_raw, success=result is not None)
-    except Exception:
-        pass  # never let analytics logging break the actual feature
+    log_event(db.log_generate, video_title, youtube_url, start_raw, end_raw,
+              success=result is not None, session_id=session_id, lang=lang)
 
     return render_template(
         "index.html",
@@ -167,6 +185,7 @@ def process():
 @app.route("/stitch", methods=["GET"])
 def stitch():
     lang = normalize_lang(request.args.get("lang", DEFAULT_LANG))
+    log_event(db.log_visit, lang, get_remote_address())
     return render_template("stitch.html", t=get_translations(lang), lang=lang)
 
 
@@ -177,24 +196,51 @@ def api_frame():
     if not isinstance(data, dict):
         return jsonify(error="Invalid request"), 400
     youtube_url = str(data.get("youtube_url", "")).strip()
+    session_id = clean_session_id(data.get("session_id"))
+    lang = normalize_lang(request.args.get("lang", DEFAULT_LANG))
+
+    def log_failure():
+        log_event(db.log_generate, None, youtube_url[:200], str(data.get("time"))[:20], str(data.get("time"))[:20],
+                  success=False, session_id=session_id, lang=lang)
+
     try:
         at_second = float(data.get("time"))
         result = capture_single_frame(youtube_url, at_second, OUTPUT_DIR)
     except (TypeError, ValueError):
         return jsonify(error="Invalid timestamp"), 400
     except ExtractError as e:
+        log_failure()
         return jsonify(error=str(e)), 400
     except Exception:
         app.logger.exception("Frame capture failed")
+        log_failure()
         return jsonify(error="Frame capture failed"), 500
 
-    try:
-        db.log_generate(result["title"], youtube_url, f"{at_second:g}", f"{at_second:g}", success=True)
-    except Exception:
-        pass  # never let analytics logging break the actual feature
+    log_event(db.log_generate, result["title"], youtube_url, f"{at_second:g}", f"{at_second:g}",
+              success=True, session_id=session_id, lang=lang)
 
     filename = os.path.basename(result["frame_path"])
     return jsonify(title=result["title"], frame_url=url_for("serve_output", filename=filename))
+
+
+@app.route("/api/event", methods=["POST"])
+@limiter.limit("120 per hour")
+def api_event():
+    """Records what happens only in the browser: loading a video and downloading the stitched image"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("type") not in ("load", "download"):
+        return jsonify(error="Invalid request"), 400
+    try:
+        youtube_url = validate_youtube_url(str(data.get("youtube_url", ""))[:200])
+    except ExtractError:
+        return jsonify(error="Invalid request"), 400
+    session_id = clean_session_id(data.get("session_id"))
+    lang = normalize_lang(request.args.get("lang", DEFAULT_LANG))
+    if data["type"] == "load":
+        log_event(db.log_load, youtube_url, session_id=session_id, lang=lang)
+    else:
+        log_event(db.log_save_as, "stitch", video_url=youtube_url, session_id=session_id, lang=lang)
+    return "", 204
 
 
 @app.errorhandler(429)
@@ -222,10 +268,9 @@ def serve_output(filename):
         # fetch and falling back to the raw on-disk filename.
         # This is also the URL the "Save image" button/link points at, so a
         # request here is exactly a "save as" click — log it.
-        try:
-            db.log_save_as(download_name)
-        except Exception:
-            pass
+        log_event(db.log_save_as, download_name,
+                  session_id=clean_session_id(request.args.get("sid")),
+                  lang=normalize_lang(request.args.get("lang", DEFAULT_LANG)))
         return send_from_directory(OUTPUT_DIR, filename, as_attachment=True, download_name=download_name)
     return send_from_directory(OUTPUT_DIR, filename)
 
